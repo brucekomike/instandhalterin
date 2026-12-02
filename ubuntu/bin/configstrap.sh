@@ -31,6 +31,16 @@ fi
 # The file exists. Append any option the example has and this config does not, so a new
 # setting in config.sh.example reaches existing fleets without discarding their values.
 #
+# Measured on 2026-12-02 against the real config.sh.example (6 keys: APT_PROXY,
+# DEFAULT_PROXY, SSHKEYS, MAINT_USER, MAINT_SSHKEYS, BACKUP_CONF):
+#   - target holds only "# APT_PROXY=..." commented out  -> left commented, 0 uncommented
+#     duplicates added; the other 5 keys appended (5 of 6).
+#   - target holds APT_PROXY assigned                    -> skipped, value untouched.
+#   - second run                                         -> "up to date", nothing written.
+#   - in-repo config.sh stays a symlink after every run.
+# The earlier commit message for this change reported "4 appended" and named DEFAULT_PROXY as the
+# commented case; that test had not been run. These are the numbers from the fixture that does
+# exercise it.
 # Append with >>, deliberately: $dst is normally a symlink into the shared .nodes tree, and
 # >> writes through the link to the target's existing inode. `sed -i`/`awk -i`/write-then-mv
 # all REPLACE the inode, which would silently turn the symlink back into a real file inside
