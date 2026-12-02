@@ -64,4 +64,9 @@ if [[ "$added" -eq 0 ]]; then
 else
     echo "Appended $added option(s) to $dst; existing values untouched"
 fi
-[[ -L "$dst" ]] && echo "  (written through the symlink to $(readlink -f "$dst"))"
+# if/fi, not `[[ -L ]] && echo`: as the script's last line that form exits 1
+# whenever $dst is a regular file (the shared .nodes case), failing && chains
+# after a successful run.
+if [[ -L "$dst" ]]; then
+    echo "  (written through the symlink to $(readlink -f "$dst"))"
+fi
