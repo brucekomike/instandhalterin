@@ -7,7 +7,7 @@
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-cfg="${IH_CONFIG:-$here/../../../.nodes}"   # shared fleet config dir: <workspace>/.nodes
+cfg="${IH_CONFIG:-$here/../../.nodes}"   # shared fleet config dir: <workspace>/om/.nodes
 [[ -d "$cfg" ]] || cfg="$here"
 src="$here/config.sh.example"
 dst="$cfg/config.sh"
