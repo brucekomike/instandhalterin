@@ -1,21 +1,57 @@
 #!/bin/bash
 #
-# configstrap.sh — create config.sh from config.sh.example when it is missing.
+# configstrap.sh — create config.sh from config.sh.example, or append options the
+# example has gained, without discarding existing values.
 #
 # Usage: bin/configstrap.sh
 #
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-cfg="${IH_CONFIG:-$here/../../.nodes}"   # shared fleet config dir: <workspace>/om/.nodes
-[[ -d "$cfg" ]] || cfg="$here"
+# An explicit IH_CONFIG is honoured even when the directory does not exist yet: it is
+# created below. The legacy in-tree fallback applies ONLY to the default location, otherwise
+# a first run against a fresh path silently writes config.sh INSIDE the checkout — which in
+# a public repo is exactly what ubuntu/.gitignore exists to prevent.
+if [[ -n "${IH_CONFIG:-}" ]]; then
+    cfg="$IH_CONFIG"
+else
+    cfg="$here/../../.nodes"   # shared fleet config dir: <workspace>/om/.nodes
+    [[ -d "$cfg" ]] || cfg="$here"
+fi
 src="$here/config.sh.example"
 dst="$cfg/config.sh"
 
-if [[ ! -f "$dst" ]]; then
+if [[ ! -e "$dst" ]]; then
     mkdir -p "$cfg"
     cp "$src" "$dst"
     echo "Created $dst from config.sh.example"
-else
-    echo "$dst already exists; leaving it unchanged"
+    exit 0
 fi
+
+# The file exists. Append any option the example has and this config does not, so a new
+# setting in config.sh.example reaches existing fleets without discarding their values.
+#
+# Append with >>, deliberately: $dst is normally a symlink into the shared .nodes tree, and
+# >> writes through the link to the target's existing inode. `sed -i`/`awk -i`/write-then-mv
+# all REPLACE the inode, which would silently turn the symlink back into a real file inside
+# the repo — the one thing ubuntu/.gitignore exists to keep out.
+added=0
+while IFS= read -r line; do
+    key="${line%%=*}"
+    # Count a key as already handled when it appears assigned OR commented-out here:
+    # a deliberately commented default is an intentional choice, not a missing option.
+    if grep -Eq "^[[:space:]]*#?[[:space:]]*${key}=" "$dst"; then
+        continue
+    fi
+    printf '%s
+' "$line" >> "$dst"
+    echo "  + $line"
+    added=$((added+1))
+done < <(grep -E '^[A-Za-z_][A-Za-z0-9_]*=' "$src")
+
+if [[ "$added" -eq 0 ]]; then
+    echo "$dst is up to date (no new options in config.sh.example)"
+else
+    echo "Appended $added option(s) to $dst; existing values untouched"
+fi
+[[ -L "$dst" ]] && echo "  (written through the symlink to $(readlink -f "$dst"))"
