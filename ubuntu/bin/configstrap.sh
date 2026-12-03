@@ -1,60 +1,70 @@
 #!/bin/bash
 #
-# configstrap.sh — create config.sh from config.sh.example, or append options the
-# example has gained, without discarding existing values.
+# configstrap.sh — bootstrap the shared config and keep the in-repo pointer a symlink.
+#
+# Contract (owner rule 2026-12-03: config files stay out of the repo):
+#   - the real config.sh lives at <repo>/../.nodes/config.sh (created if missing);
+#   - ubuntu/config.sh is ALWAYS a symlink to ../../.nodes/config.sh — created if
+#     absent, and a legacy real file there is migrated into the shared tree and
+#     replaced by the link;
+#   - new options in config.sh.example are appended to the shared config without
+#     discarding existing values.
+# An explicit IH_CONFIG overrides the destination and is created if missing; that
+# flow never touches the in-repo pointer (it is used by fixtures and probes).
 #
 # Usage: bin/configstrap.sh
 #
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-# An explicit IH_CONFIG is honoured even when the directory does not exist yet: it is
-# created below. The legacy in-tree fallback applies ONLY to the default location, otherwise
-# a first run against a fresh path silently writes config.sh INSIDE the checkout — which in
-# a public repo is exactly what ubuntu/.gitignore exists to prevent.
 if [[ -n "${IH_CONFIG:-}" ]]; then
     cfg="$IH_CONFIG"
+    manage_link=0
 else
-    cfg="$here/../../.nodes"   # shared fleet config dir: <workspace>/om/.nodes
-    [[ -d "$cfg" ]] || cfg="$here"
+    cfg="$here/../../.nodes"   # shared fleet config dir: <repo>/../.nodes
+    manage_link=1
 fi
+mkdir -p "$cfg"
 src="$here/config.sh.example"
 dst="$cfg/config.sh"
+link="$here/config.sh"
 
-if [[ ! -e "$dst" ]]; then
-    mkdir -p "$cfg"
-    cp "$src" "$dst"
-    echo "Created $dst from config.sh.example"
-    exit 0
+# A legacy real file inside the checkout is site config that belongs in the shared
+# tree. Move it there wholesale when the shared config does not exist yet (values
+# win over example defaults); otherwise append the keys the shared config lacks.
+if [[ "$manage_link" -eq 1 && -f "$link" && ! -L "$link" ]]; then
+    if [[ ! -e "$dst" ]]; then
+        mv "$link" "$dst"
+        echo "Migrated in-repo config.sh to $dst (values preserved)"
+    else
+        while IFS= read -r line; do
+            key="${line%%=*}"
+            grep -Eq "^[[:space:]]*#?[[:space:]]*${key}=" "$dst" || printf '%s\n' "$line" >> "$dst"
+        done < <(grep -E '^[A-Za-z_][A-Za-z0-9_]*=' "$link")
+        rm "$link"
+        echo "Migrated in-repo config.sh keys into $dst; shared values kept on conflict"
+    fi
 fi
 
-# The file exists. Append any option the example has and this config does not, so a new
-# setting in config.sh.example reaches existing fleets without discarding their values.
-#
-# Measured on 2026-12-02 against the real config.sh.example (6 keys: APT_PROXY,
-# DEFAULT_PROXY, SSHKEYS, MAINT_USER, MAINT_SSHKEYS, BACKUP_CONF):
-#   - target holds only "# APT_PROXY=..." commented out  -> left commented, 0 uncommented
-#     duplicates added; the other 5 keys appended (5 of 6).
-#   - target holds APT_PROXY assigned                    -> skipped, value untouched.
-#   - second run                                         -> "up to date", nothing written.
-#   - in-repo config.sh stays a symlink after every run.
-# The earlier commit message for this change reported "4 appended" and named DEFAULT_PROXY as the
-# commented case; that test had not been run. These are the numbers from the fixture that does
-# exercise it.
-# Append with >>, deliberately: $dst is normally a symlink into the shared .nodes tree, and
-# >> writes through the link to the target's existing inode. `sed -i`/`awk -i`/write-then-mv
-# all REPLACE the inode, which would silently turn the symlink back into a real file inside
-# the repo — the one thing ubuntu/.gitignore exists to keep out.
+if [[ ! -e "$dst" ]]; then
+    cp "$src" "$dst"
+    echo "Created $dst from config.sh.example"
+fi
+
+# Append any option the example has and this config does not, so a new setting in
+# config.sh.example reaches existing fleets without discarding their values.
+# A key counts as handled whether assigned OR commented out: a deliberately
+# commented default is an intentional choice, not a missing option.
+# Append with >>, deliberately: >> writes to the existing inode, while sed -i /
+# awk -i / write-then-mv REPLACE the inode — which would break any symlink whose
+# target is this file and drop a real config inside a checkout.
 added=0
 while IFS= read -r line; do
     key="${line%%=*}"
-    # Count a key as already handled when it appears assigned OR commented-out here:
-    # a deliberately commented default is an intentional choice, not a missing option.
     if grep -Eq "^[[:space:]]*#?[[:space:]]*${key}=" "$dst"; then
         continue
     fi
-    printf '%s
-' "$line" >> "$dst"
+    printf '%s\n' "$line" >> "$dst"
     echo "  + $line"
     added=$((added+1))
 done < <(grep -E '^[A-Za-z_][A-Za-z0-9_]*=' "$src")
@@ -64,9 +74,13 @@ if [[ "$added" -eq 0 ]]; then
 else
     echo "Appended $added option(s) to $dst; existing values untouched"
 fi
-# if/fi, not `[[ -L ]] && echo`: as the script's last line that form exits 1
-# whenever $dst is a regular file (the shared .nodes case), failing && chains
-# after a successful run.
-if [[ -L "$dst" ]]; then
-    echo "  (written through the symlink to $(readlink -f "$dst"))"
+
+# Ensure the in-repo pointer exists and is a symlink into the shared tree. An
+# existing symlink is left alone (its target may be deliberately custom).
+if [[ "$manage_link" -eq 1 && ! -e "$link" && ! -L "$link" ]]; then
+    ln -s "../../.nodes/config.sh" "$link"
+    echo "Linked $link -> ../../.nodes/config.sh"
+fi
+if [[ "$manage_link" -eq 1 && -L "$link" ]]; then
+    echo "  in-repo config.sh is a symlink to $(readlink "$link")"
 fi
